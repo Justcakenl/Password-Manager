@@ -24,6 +24,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use zeroize::Zeroize;
 
+// Windows: the same jobs with VirtualLock, WER flags and a process DACL.
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::page_size;
+
 /// Becomes `true` as soon as an `mlock` attempt failed (e.g. because of RLIMIT_MEMLOCK).
 static MLOCK_FAILED: AtomicBool = AtomicBool::new(false);
 
@@ -56,6 +62,7 @@ unsafe impl GlobalAlloc for ZeroizingAllocator {
     }
 }
 
+#[cfg(unix)]
 fn page_size() -> usize {
     // SAFETY: sysconf is always safe to call.
     let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
@@ -99,11 +106,16 @@ impl SecureBuf {
             std::alloc::handle_alloc_error(layout);
         };
         // SAFETY: ptr/size describe exactly the block we just received.
+        #[cfg(unix)]
         let locked = unsafe { libc::mlock(ptr.as_ptr().cast(), size) } == 0;
+        // SAFETY: same.
+        #[cfg(windows)]
+        let locked = unsafe { windows::lock(ptr.as_ptr(), size) };
         if !locked {
             MLOCK_FAILED.store(true, Ordering::Relaxed);
         }
         // SAFETY: same; a failing madvise is not a problem (just less protection).
+        #[cfg(unix)]
         unsafe {
             libc::madvise(ptr.as_ptr().cast(), size, libc::MADV_DONTDUMP);
         }
@@ -181,8 +193,13 @@ impl Drop for SecureBuf {
         // SAFETY: we wipe and release exactly the block we allocated.
         unsafe {
             std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.layout.size()).zeroize();
+            #[cfg(unix)]
             if self.locked {
                 libc::munlock(self.ptr.as_ptr().cast(), self.layout.size());
+            }
+            #[cfg(windows)]
+            if self.locked {
+                windows::unlock(self.ptr.as_ptr(), self.layout.size());
             }
             std::alloc::dealloc(self.ptr.as_ptr(), self.layout);
         }
@@ -256,12 +273,22 @@ pub struct Hardening {
 /// Disable core dumps and make the process non-dumpable.
 ///
 /// Must be called as early as possible in `main`, before any secrets exist.
+#[cfg(unix)]
 pub fn harden_process() -> Hardening {
     let limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
     // SAFETY: valid pointer to an initialized struct.
     let core_dumps_disabled = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) } == 0;
     // SAFETY: PR_SET_DUMPABLE with 0 is a simple process flag.
     let non_dumpable = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } == 0;
+    Hardening { core_dumps_disabled, non_dumpable }
+}
+
+/// Windows: crash reports without the heap and no crash dialog
+/// (`core_dumps_disabled`), and a process DACL that keeps other programs
+/// out of our memory (`non_dumpable`); see `secure_mem/windows.rs`.
+#[cfg(windows)]
+pub fn harden_process() -> Hardening {
+    let (core_dumps_disabled, non_dumpable) = windows::harden_process();
     Hardening { core_dumps_disabled, non_dumpable }
 }
 
@@ -272,6 +299,7 @@ pub fn mlock_failed() -> bool {
 
 /// The current limit for locked memory (RLIMIT_MEMLOCK) in bytes.
 /// `None` = unlimited or unknown.
+#[cfg(unix)]
 pub fn memlock_limit() -> Option<u64> {
     let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
     // SAFETY: valid pointer to a struct that getrlimit fills in.
@@ -280,6 +308,12 @@ pub fn memlock_limit() -> Option<u64> {
         return None;
     }
     Some(lim.rlim_cur)
+}
+
+/// Windows has no such limit (the working set is raised when needed).
+#[cfg(windows)]
+pub fn memlock_limit() -> Option<u64> {
+    None
 }
 
 /// Try to lock a single page; used by `cakepass info`.

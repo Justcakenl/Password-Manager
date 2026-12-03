@@ -207,6 +207,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "thiserror",
+ "windows-sys",
  "zeroize",
  "zxcvbn",
 ]
