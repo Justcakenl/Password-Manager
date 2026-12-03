@@ -892,6 +892,19 @@ CakePass 0.3 can no longer open it (format 3); the `.pre-update-…` copy can.
   secret patterns in any commit since `b230e59`, no vault, key, backup or
   share file in the tree, only the fake test secrets of the tests.
 
+- [x] **`cargo audit --deny warnings` is clean again: `pin-project-lite`
+  0.2.17 was yanked** (branch `fix/audit-pin-project-lite`, from public
+  `main` `dcc40a3`; raised by the code review while the Windows work
+  started, because the new CI runs `cargo audit`). `cargo update -p
+  pin-project-lite --precise 0.2.19`; the crate is only pulled in by the
+  wasm side of `js-sys` (`zxcvbn`/`chrono`), so no Linux or Windows build
+  changes. Checked: `cargo audit --deny warnings` clean, `cargo clippy
+  --locked --all-targets` clean, and `cargo test --locked` green apart
+  from one test that checks real free memory
+  (`the_shell_reconfirms_with_the_key_file`): under parallel load on this
+  desktop it saw 304 MiB free instead of the needed 342 and refused the
+  level; alone it passed 5 times out of 5. Not caused by the lockfile.
+
 ## Still to do
 
 - [x] **Step 16b: pre-update copies follow a re-key** (branch
